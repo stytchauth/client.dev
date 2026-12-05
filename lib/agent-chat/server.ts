@@ -9,6 +9,7 @@ import {
   readSessionId,
   sessionCookie,
 } from "./gateway.ts";
+import { statusJson } from "./status.ts";
 
 let gateway: ReturnType<typeof createChatGateway> | undefined;
 function getAgentGateway() {
@@ -96,6 +97,24 @@ function newSessionId() {
 export const agentTestAdapter = {
   expireSession: (id: string) => getAgentGateway().expireSession(id),
 };
+
+export async function agentStatus(request: Request) {
+  try {
+    const id = currentSession(request.headers);
+    if (!getAgentGateway().hasSession(id))
+      throw new GatewayProblem("session", "Start the workbench again.", 401);
+    return new Response(statusJson(getAgentGateway().status(id)), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  } catch (error) {
+    return json(failure(error));
+  }
+}
 
 export async function agentMessage(request: Request) {
   try {

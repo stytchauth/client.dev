@@ -504,6 +504,8 @@ export function createChatGateway({
   }
   async function begin(id: string): Promise<ChatResult> {
     const session = getSession(id);
+    if (session.pending && now() - session.pending.createdAt > FLOW_TTL_MS)
+      delete session.pending;
     if (session.listInFlight || session.tokenInFlight || session.pending)
       throw new GatewayProblem(
         "busy",
@@ -946,6 +948,29 @@ export function createChatGateway({
       tools: session.tools,
     };
   }
+  function status(id: string): ChatResult {
+    const session = getSession(id);
+    if (session.pending && now() - session.pending.createdAt > FLOW_TTL_MS)
+      delete session.pending;
+    if (!session.accessToken || (session.expiresAt || 0) <= now())
+      clearMcpAuthorization(session);
+    const authorized = Boolean(
+      session.accessToken && (session.expiresAt || 0) > now(),
+    );
+    return succeed({
+      message: authorized
+        ? "Authorization succeeded. Inspect tools for read-only MCP discovery."
+        : session.pending
+          ? "Authorization is in progress. Complete sign-in in the same browser session."
+          : "Connect to start a new CIMD authorization.",
+      connection: authorized
+        ? "connected"
+        : session.pending
+          ? "authorization required"
+          : "not connected",
+      tools: authorized ? session.tools : undefined,
+    });
+  }
   async function message(id: string, text: string): Promise<ChatResult> {
     const command = parseMessage(text);
     if (command === "connect") return begin(id);
@@ -981,6 +1006,7 @@ export function createChatGateway({
       return Boolean(session && now() - session.lastSeen <= SESSION_TTL_MS);
     },
     message,
+    status,
     callback,
     expireSession: (id: string) => {
       const session = sessions.get(id);

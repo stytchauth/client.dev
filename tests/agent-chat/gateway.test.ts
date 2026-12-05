@@ -124,6 +124,27 @@ test("commands are deterministic and do not contact a model or gateway", async (
   assert.match(first.message, /not an LLM/);
 });
 
+test("expired pending authorization clears on status and can Connect again", async () => {
+  let clock = 1_000;
+  const { calls, fetchImpl } = upstream([
+    [/.well-known/, reply(metadata())],
+    [/.well-known/, reply(metadata())],
+  ]);
+  const gateway = createChatGateway({
+    config,
+    fetchImpl,
+    now: () => clock,
+    pinNetwork: false,
+  });
+  await connect(gateway);
+  assert.equal(gateway.status(ID).connection, "authorization required");
+  clock += 300_001;
+  assert.equal(gateway.status(ID).connection, "not connected");
+  const { result } = await connect(gateway);
+  assert.equal(result.connection, "authorization required");
+  assert.equal(calls.length, 2);
+});
+
 test("CIMD absence fails closed before any authorization request", async () => {
   const { calls, fetchImpl } = upstream([
     [
@@ -685,7 +706,11 @@ test("an expired gateway token cannot serve cached tools", async () => {
   });
   await exchanged(gateway);
   assert.equal((await gateway.message(ID, "tools")).connection, "connected");
+  assert.deepEqual(gateway.status(ID).tools, [{ name: "stale_tool" }]);
+  assert.equal(gateway.status(ID).connection, "connected");
   clock += 1_001;
+  assert.equal(gateway.status(ID).connection, "not connected");
+  assert.equal(gateway.status(ID).tools, undefined);
   await assert.rejects(
     gateway.message(ID, "tools"),
     (error: GatewayProblem) => {

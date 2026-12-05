@@ -1,6 +1,17 @@
 "use client";
 
 import Link from "next/link";
+import {
+  AGENT_FLOW_STORAGE,
+  AGENT_RETURN_STORAGE,
+} from "@/lib/agent-chat/callback-client";
+import {
+  authorizationNavigation,
+  requestWorkbench,
+  shouldApplyStatus,
+  shouldInspectReturnedSession,
+  shouldResetBrowser,
+} from "@/lib/agent-chat/workbench-client";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -52,86 +63,75 @@ export function AgentWorkbench() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [connection, setConnection] = useState("not connected");
-  const [authorizationUrl, setAuthorizationUrl] = useState("");
+  const mounted = useRef(true);
   const requestGeneration = useRef(0);
-  function closePopup() {
-    popup.current?.close();
-    popup.current = null;
-    popupFlow.current = "";
+  function clearAuthorization() {
+    sessionStorage.removeItem(AGENT_FLOW_STORAGE);
+    sessionStorage.removeItem(AGENT_RETURN_STORAGE);
   }
   const [tools, setTools] = useState<Tool[]>([]);
   const [evidence, setEvidence] = useState<Evidence[]>([]);
   const [error, setError] = useState("");
-  const popup = useRef<Window | null>(null);
-  const popupFlow = useRef("");
-
   const sendRef = useRef<(value: string) => Promise<void>>(async () => {});
   sendRef.current = send;
   useEffect(() => {
-    function completed(event: MessageEvent) {
-      if (
-        event.origin !== window.location.origin ||
-        event.source !== popup.current ||
-        event.data?.type !== "cimd-agent-authorization" ||
-        event.data?.ok !== true ||
-        event.data?.flow !== popupFlow.current
-      )
-        return;
-      closePopup();
-      setAuthorizationUrl("");
-      setConnection("connected");
-      void sendRef.current("tools");
-    }
-    window.addEventListener("message", completed);
-    return () => window.removeEventListener("message", completed);
+    mounted.current = true;
+    const statusGeneration = requestGeneration.current;
+    fetch("/api/agent-chat/status", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((result: Result) => {
+        if (
+          !result.ok ||
+          !shouldApplyStatus({
+            mounted: mounted.current,
+            generation: statusGeneration,
+            current: requestGeneration.current,
+          })
+        )
+          return;
+        if (
+          shouldInspectReturnedSession({
+            ok: result.ok,
+            connection: result.connection,
+            mounted: mounted.current,
+            inFlight: busyRef.current,
+          })
+        ) {
+          setConnection(result.connection);
+          void sendRef.current("tools");
+        } else {
+          setConnection(result.connection);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted.current = false;
+    };
   }, []);
-
-  function openAuthorization() {
-    if (authorizationUrl && popupFlow.current) {
-      if (!popup.current || popup.current.closed)
-        popup.current = window.open(
-          authorizationUrl,
-          `cimd-agent:${popupFlow.current}`,
-          "width=680,height=760",
-        );
-      else {
-        popup.current.close();
-        popup.current = window.open(
-          authorizationUrl,
-          `cimd-agent:${popupFlow.current}`,
-          "width=680,height=760",
-        );
-      }
-      if (!popup.current)
-        setError(
-          "Your browser blocked the sign-in window. Allow pop-ups for this site, then choose Retry sign-in.",
-        );
-    }
-  }
 
   async function send(value: string) {
     const message = value.trim();
     if (!message || busyRef.current) return;
-    busyRef.current = true;
     const generation = ++requestGeneration.current;
-    if (
-      message.toLowerCase() === "connect" &&
-      (!popup.current || popup.current.closed)
-    ) {
-      closePopup();
-      popup.current = window.open("", "", "width=680,height=760");
-    }
+    if (message.toLowerCase() === "connect") clearAuthorization();
     setEntries((entries) => [...entries, { role: "you", text: message }]);
     setText("");
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/agent-chat/message", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ message }),
-      });
-      const result = (await response.json()) as Result;
+      const result = (await requestWorkbench(
+        message as "connect" | "tools" | "reset" | "help",
+        {
+          lock: busyRef,
+          generation,
+          onStart: () => {
+            busyRef.current = true;
+          },
+          onFinish: () => {
+            busyRef.current = false;
+          },
+        },
+      )) as Result;
       if (generation !== requestGeneration.current) return;
       setEntries((entries) => [
         ...entries,
@@ -141,40 +141,41 @@ export function AgentWorkbench() {
           error: !result.ok,
         },
       ]);
-      setConnection(result.connection);
+      if (
+        result.ok ||
+        ["session", "authorization"].includes(result.error || "")
+      )
+        setConnection(result.connection);
       if (result.evidence?.length) setEvidence(result.evidence);
       if (
-        message.toLowerCase() === "reset" ||
-        (!result.ok &&
-          ["session", "authorization"].includes(result.error || ""))
+        !result.ok &&
+        ["session", "authorization"].includes(result.error || "")
       )
         setEvidence([]);
       if (result.ok) {
         setTools(result.tools || []);
         if (result.authorizationUrl && result.authorizationFlow) {
-          setAuthorizationUrl(result.authorizationUrl);
-          const child = popup.current;
-          popupFlow.current = result.authorizationFlow;
-          if (child) {
-            child.name = `cimd-agent:${result.authorizationFlow}`;
-            child.location.replace(result.authorizationUrl);
-            child.focus();
-          } else
-            setError(
-              "The sign-in window was blocked. Allow pop-ups for this site, then choose Retry sign-in below.",
-            );
-        } else if (message.toLowerCase() === "connect") closePopup();
+          const authorization = authorizationNavigation(
+            result.authorizationUrl,
+            result.authorizationFlow,
+            result.evidence || [],
+          );
+          sessionStorage.setItem(AGENT_FLOW_STORAGE, authorization.flow);
+          sessionStorage.setItem(AGENT_RETURN_STORAGE, "agent-chat");
+          busyRef.current = false;
+          setBusy(false);
+          window.location.assign(authorization.url);
+          return;
+        } else if (message.toLowerCase() === "connect") clearAuthorization();
       } else {
         if (message.toLowerCase() === "connect") {
-          closePopup();
-          setAuthorizationUrl("");
+          clearAuthorization();
         }
         if (!result.ok && result.error === "authorization") setTools([]);
         setError(result.message);
       }
-      if (message.toLowerCase() === "reset") {
-        closePopup();
-        setAuthorizationUrl("");
+      if (message.toLowerCase() === "reset" && shouldResetBrowser(result)) {
+        clearAuthorization();
         setTools([]);
         setEvidence([]);
         setConnection("not connected");
@@ -316,8 +317,8 @@ export function AgentWorkbench() {
                   Start here: select connect
                 </p>
                 <p className="mt-1 text-xs leading-relaxed text-stone-700">
-                  This checks CIMD and opens PingOne sign-in in a separate
-                  window. You do not need to type anything.
+                  This checks CIMD and opens PingOne sign-in in this tab. After
+                  the server exchange, return here for the read-only inspection.
                 </p>
                 <button
                   type="button"
@@ -397,22 +398,16 @@ export function AgentWorkbench() {
                   </li>
                 ))}
               </ol>
-              {authorizationUrl && connection === "authorization required" && (
-                <button
-                  type="button"
-                  className="mt-5 flex w-full items-center justify-center gap-2 rounded-md bg-amber-800 px-3 py-2.5 text-sm font-medium text-white hover:bg-amber-900"
-                  onClick={openAuthorization}
-                >
-                  {error.includes("blocked")
-                    ? "Retry sign-in"
-                    : "Open gateway sign-in"}
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </button>
+              {connection === "connected" && (
+                <p className="mt-5 text-xs leading-relaxed text-emerald-900">
+                  Authorization is complete. Return to agent chat performs the
+                  read-only tool listing.
+                </p>
               )}
               {error && (
                 <div
                   role="alert"
-                  className="mt-5 border-l-2 border-red-700 bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-900"
+                  className="mt-5 border border-red-300 bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-900"
                 >
                   {error}
                 </div>
