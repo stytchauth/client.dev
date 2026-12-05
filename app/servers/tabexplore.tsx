@@ -56,12 +56,8 @@ function base64URLEncode(buffer: Uint8Array): string {
 export function ExploreContent() {
   const [inputMode, setInputMode] = useState<"issuer" | "manual">("issuer");
   const [issuerUrl, setIssuerUrl] = useState("");
-  const [authorizationEndpoint, setAuthorizationEndpoint] = useState(
-    "https://local.ping-devops.com:9031/as/authorization.oauth2",
-  );
-  const [tokenEndpoint, setTokenEndpoint] = useState(
-    "https://local.ping-devops.com:9031/as/token.oauth2",
-  );
+  const [authorizationEndpoint, setAuthorizationEndpoint] = useState("");
+  const [tokenEndpoint, setTokenEndpoint] = useState("");
   const [isValidating, setIsValidating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [codeVerifier, setCodeVerifier] = useState<string | null>(null);
@@ -129,7 +125,7 @@ export function ExploreContent() {
             code_verifier: flowState.codeVerifier,
           });
 
-          const tokenExchangeResponse = await fetch("/local-token", {
+          const tokenExchangeResponse = await fetch(flowState.tokenEndpoint, {
             method: "POST",
             headers: {
               "Content-Type": "application/x-www-form-urlencoded",
@@ -307,10 +303,10 @@ export function ExploreContent() {
 
       // Build OAuth authorization URL with PKCE
       const params = new URLSearchParams({
-        client_id: "https://local.ping-devops.com:5251/client-dev-local.json",
-        redirect_uri: "https://local.ping-devops.com:5251/oauth/callback",
+        client_id: "https://client.dev/oauth/metadata.json",
+        redirect_uri: "https://client.dev/oauth/callback",
         response_type: "code",
-        scope: "email profile",
+        scope: "openid profile email",
         state: state,
         code_challenge: challenge,
         code_challenge_method: "S256",
@@ -325,8 +321,8 @@ export function ExploreContent() {
         codeVerifier: verifier,
         codeChallenge: challenge,
         state: state,
-        clientId: "https://local.ping-devops.com:5251/client-dev-local.json",
-        redirectUri: "https://local.ping-devops.com:5251/oauth/callback",
+        clientId: "https://client.dev/oauth/metadata.json",
+        redirectUri: "https://client.dev/oauth/callback",
         timestamp: Date.now(),
       };
       localStorage.setItem("oauth_flow_state", JSON.stringify(flowState));
@@ -483,17 +479,17 @@ export function ExploreContent() {
               <div className="text-sm text-gray-600 space-y-1 font-mono">
                 <div>
                   <strong>client_id:</strong>{" "}
-                  https://local.ping-devops.com:5251/client-dev-local.json
+                  https://client.dev/oauth/metadata.json
                 </div>
                 <div>
                   <strong>redirect_uri:</strong>{" "}
-                  https://local.ping-devops.com:5251/oauth/callback
+                  https://client.dev/oauth/callback
                 </div>
                 <div>
                   <strong>response_type:</strong> code
                 </div>
                 <div>
-                  <strong>scope:</strong> email profile
+                  <strong>scope:</strong> openid profile email
                 </div>
                 <div>
                   <strong>code_challenge_method:</strong> S256 (PKCE enabled)
@@ -732,7 +728,7 @@ export function ExploreContent() {
                 <li>
                   Fetch the metadata from{" "}
                   <code className="bg-gray-100 px-1 rounded">
-                    https://local.ping-devops.com:5251/client-dev-local.json
+                    https://client.dev/oauth/metadata.json
                   </code>
                 </li>
                 <li>Validate the metadata structure and required fields</li>
@@ -762,7 +758,7 @@ export function ExploreContent() {
             <CardTitle className="flex items-center justify-between">
               <span>client.dev Metadata</span>
               <a
-                href="https://local.ping-devops.com:5251/client-dev-local.json"
+                href="https://client.dev/oauth/metadata.json"
                 target="_blank"
                 className="text-sm text-blue-600 hover:text-blue-800 flex items-center"
                 rel="noreferrer"
@@ -780,11 +776,11 @@ export function ExploreContent() {
             <div className="bg-gray-50 rounded-lg p-4">
               <pre className="text-xs font-mono overflow-x-auto">
                 {`{
-  "client_id": "https://local.ping-devops.com:5251/client-dev-local.json",
+  "client_id": "https://client.dev/oauth/metadata.json",
   "client_name": "client.dev",
   "client_uri": "https://client.dev",
   "redirect_uris": [
-    "https://local.ping-devops.com:5251/oauth/callback"
+    "https://client.dev/oauth/callback"
   ],
   "grant_types": ["authorization_code"],
   "response_types": ["code"],
