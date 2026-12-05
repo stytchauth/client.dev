@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { LookupAllOptions } from "node:dns";
+import dns from "node:dns/promises";
 import { pinnedPublicTransport } from "./network.ts";
 
 export const CLIENT_ID = "https://client.dev/oauth/metadata.json";
@@ -380,8 +382,21 @@ export function createChatGateway({
     const timer = setTimeout(() => controller.abort(), 10_000);
     try {
       const responsePromise = (async () => {
+        const lookup: typeof dns.lookup = ((
+          hostname: string,
+          options: LookupAllOptions,
+        ) => {
+          const deadline = new Promise<never>((_, reject) => {
+            controller.signal.addEventListener(
+              "abort",
+              () => reject(controller.signal.reason),
+              { once: true },
+            );
+          });
+          return Promise.race([dns.lookup(hostname, options), deadline]);
+        }) as never;
         const transport = pinNetwork
-          ? await pinnedPublicTransport(new URL(url).hostname)
+          ? await pinnedPublicTransport(new URL(url).hostname, lookup)
           : undefined;
         try {
           const perform = fetchImpl || transport?.fetch || fetch;
@@ -686,6 +701,9 @@ export function createChatGateway({
         evidence: [evidence],
       });
     } catch (error) {
+      // A timeout is ambiguous: this code/verifier pair may already have been
+      // consumed. A fresh authorization is the only safe retry.
+      delete session.pending;
       if (error instanceof GatewayProblem)
         error.connection = session.accessToken ? "connected" : "not connected";
       throw error;
@@ -829,6 +847,14 @@ export function createChatGateway({
         "Finish the gateway sign-in before asking for tools.",
         401,
       );
+    if (!session.accessToken || (session.expiresAt || 0) <= now()) {
+      clearMcpAuthorization(session);
+      throw new GatewayProblem(
+        "authorization",
+        "The gateway token is missing or expired. Use connect to sign in again.",
+        401,
+      );
+    }
     if (session.tools) return succeed({ ...toolMessage(session) });
     if (session.listInFlight)
       throw new GatewayProblem(

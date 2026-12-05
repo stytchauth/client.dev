@@ -38,13 +38,27 @@ function sameOriginWrite(request: Request) {
     url.host,
   );
   const forwardedHost = request.headers.get("x-forwarded-host");
-  // Local verification only: next start MUST bind 127.0.0.1 behind the fixed
-  // loopback HTTPS proxy. Public deployments must not enable this override.
+  // Opt-in local verification only: next start MUST bind loopback, and the
+  // explicitly configured HTTPS proxy must supply matching forwarded values.
+  let localProxyOrigin: string | undefined;
+  try {
+    const configured = process.env.CIMD_LOCAL_PROXY_ORIGIN;
+    const candidate = configured ? new URL(configured) : undefined;
+    if (
+      candidate?.protocol === "https:" &&
+      !candidate.username &&
+      !candidate.password &&
+      !candidate.search &&
+      !candidate.hash &&
+      candidate.pathname.replace(/\/$/, "") === ""
+    )
+      localProxyOrigin = candidate.origin;
+  } catch {
+    // An invalid optional proxy origin is not trusted; use the request origin.
+  }
   const trustedFront =
-    process.env.CIMD_LOCAL_PROXY_ORIGIN ===
-      "https://local.ping-devops.com:5251" &&
     internal &&
-    forwardedHost === "local.ping-devops.com:5251" &&
+    localProxyOrigin === `https://${forwardedHost}` &&
     request.headers.get("x-forwarded-proto") === "https";
   const expectedOrigin = trustedFront ? `https://${forwardedHost}` : url.origin;
   if (origin && origin !== expectedOrigin)

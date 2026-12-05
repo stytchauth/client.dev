@@ -8,14 +8,11 @@ import {
 process.env.CIMD_GATEWAY_URL = "https://mcpgw.example.test/opensearch22";
 
 function post(body: string, headers: Record<string, string> = {}) {
-  return new Request(
-    "https://local.ping-devops.com:5251/api/agent-chat/message",
-    {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body,
-    },
-  );
+  return new Request("https://local.agent.test:5251/api/agent-chat/message", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body,
+  });
 }
 test("HTTP routes issue an opaque fresh session and no credential", async () => {
   const response = await agentMessage(
@@ -73,18 +70,29 @@ test("an expired cookie is replaced by a usable fresh session", async () => {
   }
 });
 
-test("the fixed loopback front accepts forwarded HTTPS and refutes spoofed origins", async () => {
-  process.env.CIMD_LOCAL_PROXY_ORIGIN = "https://local.ping-devops.com:5251";
-  const front = new Request("http://127.0.0.1:3000/api/agent-chat/message", {
+function forwardedRequest() {
+  return new Request("http://127.0.0.1:3000/api/agent-chat/message", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-forwarded-host": "local.ping-devops.com:5251",
+      "x-forwarded-host": "local.agent.test:5251",
       "x-forwarded-proto": "https",
-      origin: "https://local.ping-devops.com:5251",
+      origin: "https://local.agent.test:5251",
     },
     body: JSON.stringify({ message: "help" }),
   });
+}
+test("forwarded HTTPS is ignored without a configured origin", async () => {
+  delete process.env.CIMD_LOCAL_PROXY_ORIGIN;
+  assert.equal((await agentMessage(forwardedRequest())).status, 403);
+  process.env.CIMD_LOCAL_PROXY_ORIGIN = "http://local.agent.test:5251";
+  assert.equal((await agentMessage(forwardedRequest())).status, 403);
+  delete process.env.CIMD_LOCAL_PROXY_ORIGIN;
+});
+
+test("a configured loopback front accepts forwarded HTTPS and refutes spoofed origins", async () => {
+  process.env.CIMD_LOCAL_PROXY_ORIGIN = "https://local.agent.test:5251";
+  const front = forwardedRequest();
   const replay = front.clone();
   assert.equal((await agentMessage(front)).status, 200);
   assert.equal(
@@ -141,7 +149,7 @@ test("HTTP write guards preserve content type, origin, body and session boundari
     200,
   );
   const callback = await agentCallback(
-    new Request("https://local.ping-devops.com:5251/api/agent-chat/callback", {
+    new Request("https://local.agent.test:5251/api/agent-chat/callback", {
       method: "POST",
       headers: {
         "content-type": "application/json",

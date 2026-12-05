@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
+import dns from "node:dns/promises";
 import {
   CLIENT_ID,
   GatewayProblem,
@@ -490,6 +491,37 @@ test("duplicate callbacks redeem one code; wrong sessions and expired flows do n
   assert.equal(tokenCount, 1);
 });
 
+test("an ambiguous exchange cannot retry the same code; connect starts a fresh flow", async () => {
+  let tokenCount = 0;
+  const fetchImpl: typeof fetch = async (url) => {
+    if (String(url).includes("/.well-known/")) return json(metadata());
+    if (String(url).endsWith("/token")) {
+      tokenCount++;
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
+    throw new Error("Unexpected MCP request");
+  };
+  const gateway = createChatGateway({ config, fetchImpl, pinNetwork: false });
+  const { url } = await connect(gateway);
+  const parameters = new URLSearchParams({
+    state: url.searchParams.get("state") || "",
+    code: "possibly-consumed",
+    flow: authorizationFlow(gateway),
+  });
+  await assert.rejects(gateway.callback(ID, parameters), /HTTP 503/);
+  await assert.rejects(
+    gateway.callback(ID, parameters),
+    /missing, replayed, or expired/,
+  );
+  assert.equal(tokenCount, 1);
+  const replacement = await connect(gateway);
+  assert.notEqual(
+    replacement.url.searchParams.get("state"),
+    parameters.get("state"),
+  );
+  assert.equal(tokenCount, 1);
+});
+
 test("response bounds, malformed MCP and invalid tool records fail closed", async () => {
   for (const response of [
     new Response("x".repeat(256 * 1024 + 1), {
@@ -621,6 +653,66 @@ test("MCP initializes, recovers one dead session and never exposes upstream inst
         );
       },
     );
+});
+
+test("an expired gateway token cannot serve cached tools", async () => {
+  let clock = 1_000;
+  const { fetchImpl } = upstream([
+    [/.well-known/, reply(metadata())],
+    [/token$/, reply({ access_token: "short-lived", expires_in: 1 })],
+    [
+      /mcp$/,
+      reply({
+        jsonrpc: "2.0",
+        id: "initialize",
+        result: { protocolVersion: "2025-06-18" },
+      }),
+    ],
+    [
+      /mcp$/,
+      reply({
+        jsonrpc: "2.0",
+        id: "tools/list",
+        result: { tools: [{ name: "stale_tool" }] },
+      }),
+    ],
+  ]);
+  const gateway = createChatGateway({
+    config,
+    fetchImpl,
+    now: () => clock,
+    pinNetwork: false,
+  });
+  await exchanged(gateway);
+  assert.equal((await gateway.message(ID, "tools")).connection, "connected");
+  clock += 1_001;
+  await assert.rejects(
+    gateway.message(ID, "tools"),
+    (error: GatewayProblem) => {
+      assert.equal(error.status, 401);
+      assert.equal(error.code, "authorization");
+      return true;
+    },
+  );
+});
+
+test("the DNS resolver shares the request timeout", async (context) => {
+  context.mock.method(
+    dns,
+    "lookup",
+    ((_hostname: string, options: { signal?: AbortSignal }) => {
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener(
+          "abort",
+          () => reject(new Error("DNS timed out")),
+          { once: true },
+        );
+      });
+    }) as typeof dns.lookup,
+    { times: 1 },
+  );
+  const gateway = createChatGateway({ config, pinNetwork: true });
+  await assert.rejects(connect(gateway), /timed out/);
 });
 
 test("unsupported versions and non-empty notification responses fail closed", async () => {
