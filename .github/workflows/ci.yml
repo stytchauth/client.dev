@@ -26,6 +26,9 @@ jobs:
       - name: Check formatting
         run: npm run format:check
 
+      - name: Run tests
+        run: NODE_OPTIONS=--no-warnings npm test
+
       - name: Run ESLint
         run: npm run lint
 
