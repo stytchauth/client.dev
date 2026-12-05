@@ -31,7 +31,13 @@ function OAuthCallbackContent() {
         const error = searchParams.get("error");
         const errorDescription = searchParams.get("error_description");
 
-        if (error) {
+        // A per-window agent prefix cannot be inherited by the PF tester's
+        // separately named popup. Flow/state authenticity is checked server-side.
+        const agentFlow =
+          /^cimd-agent:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+            window.name,
+          ) && window.name.slice("cimd-agent:".length);
+        if (error && !agentFlow) {
           const errorMsg = `OAuth error: ${error}${errorDescription ? ` - ${errorDescription}` : ""}`;
           setStatus("error");
           setMessage(errorMsg);
@@ -45,6 +51,45 @@ function OAuthCallbackContent() {
               window.location.origin,
             );
             setTimeout(() => window.close(), 2000);
+          }
+          return;
+        }
+
+        // The deterministic agent's server-held state takes precedence when the PF tester
+        // is not running in this window. No code is placed in the resulting API response.
+        if (agentFlow) {
+          try {
+            const response = await fetch("/api/agent-chat/callback", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                code,
+                state,
+                flow: agentFlow,
+                ...(error ? { error } : {}),
+              }),
+            });
+            const result = await response.json();
+            setStatus(result.ok ? "success" : "error");
+            setMessage(
+              result.ok
+                ? "Client authorization completed. You can close this window and return to the agent."
+                : "Authorization could not be completed. Return to the agent and try connecting again.",
+            );
+            if (result.ok && window.opener)
+              window.opener.postMessage(
+                {
+                  type: "cimd-agent-authorization",
+                  ok: true,
+                  flow: agentFlow,
+                },
+                window.location.origin,
+              );
+          } catch {
+            setStatus("error");
+            setMessage(
+              "Authorization could not be completed. Return to the agent and try connecting again.",
+            );
           }
           return;
         }

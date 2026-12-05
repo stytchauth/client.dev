@@ -8,6 +8,7 @@
     "dev": "next dev",
     "start": "next start",
     "lint": "eslint .",
+    "test": "node --test tests/agent-chat/*.test.ts",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
@@ -26,7 +27,7 @@
     "framer-motion": "^12.23.11",
     "geist": "^1.3.1",
     "lucide-react": "^0.454.0",
-    "next": "^15.5.9",
+    "next": "16.5.0",
     "react": "^19",
     "react-dom": "^19",
     "shiki": "^3.8.1",
